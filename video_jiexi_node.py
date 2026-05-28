@@ -13,7 +13,7 @@ from comfy.comfy_types import IO
 from comfy_extras.nodes_audio import load as load_audio
 
 
-API_URL = "https://jx.myls.cn/api/douyin_parse.php"
+API_URL = "https://jx.myls.cn/api/dspjx.php"
 INPUT_SUBFOLDER = os.path.join("video", "wuyouJIEXI")
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -23,11 +23,11 @@ USER_AGENT = (
 URL_PATTERN = re.compile(r"https?://[^\s\"'<>]+")
 
 
-class DouyinParseError(RuntimeError):
+class VideoJiexiError(RuntimeError):
     pass
 
 
-class DouyinVideoAdapter:
+class VideoJiexiAdapter:
     def __init__(self, video_path):
         self.video_path = video_path or ""
 
@@ -41,7 +41,7 @@ class DouyinVideoAdapter:
             shutil.copyfile(self.video_path, output_path)
             return True
         except Exception as exc:
-            print(f"[wuyouJIEXI][douyin] 保存视频失败: {exc}")
+            print(f"[wuyouJIEXI][video] 保存视频失败: {exc}")
             return False
 
 
@@ -71,7 +71,7 @@ def download_headers(video_url, source_url=""):
 def extract_first_url(text):
     match = URL_PATTERN.search(text or "")
     if not match:
-        raise DouyinParseError("未找到有效的抖音分享链接")
+        raise VideoJiexiError("未找到有效的短视频分享链接")
     return match.group(0).rstrip("，。,.!?；;)")
 
 
@@ -84,53 +84,6 @@ def normalize_url(url):
     if url.startswith(("http://", "https://")):
         return url
     return ""
-
-
-def looks_like_video_url(url):
-    url = normalize_url(url)
-    if not url:
-        return False
-    lowered = url.lower()
-    if lowered.endswith((".mp4", ".mov", ".m4v")):
-        return True
-    if any(token in lowered for token in ("mime_type=video", "video_mp4", "/video/tos/", "douyinvod", "snssdk", "365yg")):
-        return True
-    return False
-
-
-def score_video_url(url, key_hint=""):
-    lowered_key = (key_hint or "").lower()
-    lowered_url = (url or "").lower()
-    score = 0
-    if lowered_key in {"video_url", "videourl", "download_url", "downloadurl", "play_url", "playurl"}:
-        score += 100
-    if any(token in lowered_key for token in ("video", "download", "play", "nwm", "nowatermark")):
-        score += 40
-    if "cover" in lowered_key or "image" in lowered_key or "avatar" in lowered_key:
-        score -= 100
-    if lowered_url.endswith(".mp4"):
-        score += 30
-    if "/video/tos/" in lowered_url or "video_mp4" in lowered_url:
-        score += 20
-    if "playwm" in lowered_url or "watermark" in lowered_url:
-        score -= 20
-    return score
-
-
-def collect_video_urls(value, key_hint=""):
-    candidates = []
-    if isinstance(value, dict):
-        for key, child in value.items():
-            candidates.extend(collect_video_urls(child, str(key)))
-    elif isinstance(value, list):
-        for child in value:
-            candidates.extend(collect_video_urls(child, key_hint))
-    elif isinstance(value, str):
-        for match in URL_PATTERN.findall(value):
-            url = normalize_url(match.rstrip("，。,.!?；;)'\""))
-            if looks_like_video_url(url):
-                candidates.append((score_video_url(url, key_hint), url))
-    return candidates
 
 
 def find_first_value(value, keys):
@@ -156,24 +109,46 @@ def response_error_message(data):
     return str(message) if message else ""
 
 
-def parse_api_response(data, source_url):
-    video_candidates = collect_video_urls(data)
-    if not video_candidates:
-        message = response_error_message(data)
-        raise DouyinParseError(message or "接口响应中没有找到可下载的视频地址")
+def parse_json_response(response):
+    try:
+        return response.json()
+    except ValueError as exc:
+        text = (response.text or "").strip()
+        raise VideoJiexiError(f"接口没有返回有效 JSON: {text[:200]}") from exc
 
-    video_url = max(video_candidates, key=lambda item: item[0])[1]
-    title = find_first_value(data, ("title", "desc", "description", "text", "nickname")) or "抖音视频"
-    aweme_id = find_first_value(data, ("aweme_id", "awemeid", "item_id", "itemid", "video_id", "videoid", "id"))
-    cover_url = find_first_value(data, ("cover", "cover_url", "coverurl", "poster", "image", "thumbnail")) or ""
-    page_url = find_first_value(data, ("page_url", "pageurl", "share_url", "shareurl", "url")) or source_url
+
+def parse_api_response(data, source_url):
+    if not isinstance(data, dict):
+        raise VideoJiexiError("接口返回格式错误: 根对象不是 JSON 对象")
+
+    if not data.get("success"):
+        message = response_error_message(data)
+        raise VideoJiexiError(message or "接口返回解析失败")
+
+    payload = data.get("data")
+    if not isinstance(payload, dict):
+        raise VideoJiexiError("接口返回格式错误: data 不是 JSON 对象")
+
+    video_url = normalize_url(payload.get("video_url", ""))
+    if not video_url:
+        raise VideoJiexiError("接口响应中没有找到 video_url")
+
+    title = str(payload.get("title") or "短视频")
+    cover_url = normalize_url(payload.get("cover_url", ""))
+    page_url = str(payload.get("page_url") or source_url)
+    platform_url = str(payload.get("platform_url") or "")
+    preview_url = str(payload.get("preview_url") or "")
+    raw_data = payload.get("raw_data") if isinstance(payload.get("raw_data"), dict) else {}
+    media_id = str(find_first_value(raw_data, ("aweme_id", "item_id", "video_id", "id")) or "")
 
     return {
-        "title": str(title),
-        "aweme_id": str(aweme_id or ""),
-        "cover_url": normalize_url(str(cover_url)) if cover_url else "",
-        "page_url": str(page_url),
+        "title": title,
+        "media_id": media_id,
+        "cover_url": cover_url,
+        "page_url": page_url,
         "video_url": video_url,
+        "platform_url": platform_url,
+        "preview_url": preview_url,
         "provider": API_URL,
         "raw_response": data,
     }
@@ -181,38 +156,32 @@ def parse_api_response(data, source_url):
 
 def call_parse_api(share_text, timeout):
     source_url = extract_first_url(share_text)
-    payload = {
-        "url": source_url,
-        "timeout": timeout,
-    }
     response = requests.post(
         API_URL,
         headers=request_headers(),
-        json=payload,
+        json={
+            "url": share_text,
+            "timeout": timeout,
+        },
         timeout=timeout,
     )
-    try:
-        data = response.json()
-    except ValueError as exc:
-        raise DouyinParseError(f"接口没有返回有效 JSON: {response.text[:200]}") from exc
-
+    data = parse_json_response(response)
     if not response.ok:
         message = response_error_message(data)
-        raise DouyinParseError(f"接口请求失败 HTTP {response.status_code}: {message or response.text[:200]}")
-
+        raise VideoJiexiError(f"接口请求失败 HTTP {response.status_code}: {message or response.text[:200]}")
     return parse_api_response(data, source_url)
 
 
 def sanitize_filename(name):
     sanitized = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name or "").strip()
-    return sanitized[:80] or "douyin_video"
+    return sanitized[:80] or "short_video"
 
 
-def build_output_path(title, aweme_id, video_url, filename_prefix):
+def build_output_path(title, media_id, video_url, filename_prefix):
     input_dir = Path(folder_paths.get_input_directory()) / INPUT_SUBFOLDER
     input_dir.mkdir(parents=True, exist_ok=True)
-    prefix = sanitize_filename(filename_prefix) if filename_prefix else "douyin"
-    suffix = aweme_id or hashlib.md5(video_url.encode("utf-8")).hexdigest()[:10]
+    prefix = sanitize_filename(filename_prefix) if filename_prefix else "short_video"
+    suffix = media_id or hashlib.md5(video_url.encode("utf-8")).hexdigest()[:10]
     filename = f"{prefix}_{sanitize_filename(title)}_{suffix}.mp4"
     return input_dir / filename
 
@@ -224,6 +193,9 @@ def download_video(video_url, file_path, source_url, timeout):
     headers = download_headers(video_url, source_url)
     with requests.get(video_url, headers=headers, stream=True, timeout=timeout) as response:
         response.raise_for_status()
+        content_type = response.headers.get("Content-Type", "").lower()
+        if "text/html" in content_type or "application/json" in content_type:
+            raise requests.RequestException(f"下载地址返回的不是视频内容: {content_type}")
         total_size = int(response.headers.get("Content-Length", 0))
         downloaded = 0
         pbar = comfy.utils.ProgressBar(100)
@@ -245,13 +217,13 @@ def load_audio_from_video(file_path):
     return {"waveform": waveform.unsqueeze(0), "sample_rate": sample_rate}
 
 
-class WuyouDouyinVideoParser:
+class WuyouVideoJiexiParser:
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
                 "分享链接": ("STRING", {"default": "", "multiline": True}),
-                "文件名前缀": ("STRING", {"default": "douyin", "multiline": False}),
+                "文件名前缀": ("STRING", {"default": "short_video", "multiline": False}),
                 "请求超时": ("INT", {"default": 60, "min": 5, "max": 300}),
             },
         }
@@ -260,24 +232,28 @@ class WuyouDouyinVideoParser:
     RETURN_NAMES = ("视频", "音频", "标题", "本地路径", "视频URL", "页面URL", "响应信息")
     FUNCTION = "parse"
     CATEGORY = "wuyouJIEXI/视频"
-    DESCRIPTION = "通过 jx.myls.cn 接口解析抖音短视频并下载到 ComfyUI input 目录"
+    DESCRIPTION = "通过 jx.myls.cn 通用短视频接口解析并下载视频到 ComfyUI input 目录"
     OUTPUT_NODE = True
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
         return float("nan")
 
-    def parse(self, 分享链接, 文件名前缀="douyin", 请求超时=60):
+    def parse(self, 分享链接, 文件名前缀="short_video", 请求超时=60):
         timeout = max(5, int(请求超时))
 
         try:
             result = call_parse_api(分享链接, timeout)
-            file_path = build_output_path(result["title"], result["aweme_id"], result["video_url"], 文件名前缀)
+        except requests.RequestException as exc:
+            raise RuntimeError(f"短视频接口请求失败: {exc}") from exc
+        except VideoJiexiError as exc:
+            raise RuntimeError(f"短视频接口解析失败: {exc}") from exc
+
+        try:
+            file_path = build_output_path(result["title"], result["media_id"], result["video_url"], 文件名前缀)
             local_path = download_video(result["video_url"], file_path, result["page_url"], timeout)
         except requests.RequestException as exc:
-            raise RuntimeError(f"抖音视频下载失败: {exc}") from exc
-        except DouyinParseError as exc:
-            raise RuntimeError(f"抖音接口解析失败: {exc}") from exc
+            raise RuntimeError(f"短视频下载失败: {exc}") from exc
 
         result["file_path"] = local_path
         audio = None
@@ -308,7 +284,7 @@ class WuyouDouyinVideoParser:
                 "animated": (True,),
             },
             "result": (
-                DouyinVideoAdapter(local_path),
+                VideoJiexiAdapter(local_path),
                 audio,
                 result["title"],
                 local_path,
@@ -320,9 +296,9 @@ class WuyouDouyinVideoParser:
 
 
 NODE_CLASS_MAPPINGS = {
-    "WuyouDouyinVideoParser": WuyouDouyinVideoParser,
+    "WuyouVideoJiexiParser": WuyouVideoJiexiParser,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "WuyouDouyinVideoParser": "抖音短视频解析下载【无忧解析】",
+    "WuyouVideoJiexiParser": "通用短视频解析下载【吴忧解析】",
 }
