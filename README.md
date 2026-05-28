@@ -16,7 +16,7 @@ Comfyui-WuyouJIEXI 是一个用于 ComfyUI 的自定义节点项目，当前提�
 将本项目放入 ComfyUI 的 `custom_nodes` 目录：
 
 ```text
-ComfyUI/custom_nodes/Comfyui-WuyouJIEXI
+ComfyUI/custom_nodes
 ```
 
 确认目录结构类似：
@@ -25,15 +25,11 @@ ComfyUI/custom_nodes/Comfyui-WuyouJIEXI
 Comfyui-WuyouJIEXI/
 +-- __init__.py
 +-- video_jiexi_node.py
-+-- douyin_video_node.py
 `-- README.md
 ```
 
-安装依赖后重启 ComfyUI。
+安装后重启 ComfyUI。
 
-```bash
-pip install requests
-```
 
 > 通常 ComfyUI 环境已经包含音视频相关依赖。如果音频输出失败，请检查当前 ComfyUI 环境中的音频/视频处理依赖是否完整。
 
